@@ -129,6 +129,27 @@ for (const method of ['GET', 'HEAD']) {
     assert.equal((await call('/file/photo.png', method)).status, 404, method);
 }
 
+// Some clients percent-encode a copied image URL a second time.
+const name = '深蓝天幕下的星舰与发射塔 01.jpg';
+const storedId = 'musk/iPhone/' + name;
+const escapedName = encodeURIComponent(name);
+const copiedPath = '/file/musk/iPhone/' + encodeURIComponent(escapedName);
+await setFile(storedId, { FileType: 'image/jpeg' });
+const copied = await call(copiedPath);
+assert.equal(copied.status, 200);
+assert.equal(await copied.text(), 'x');
+assert.equal(copied.headers.get('Location'), null);
+assert.match(copied.headers.get('Cache-Control'), /no-store/);
+assert.equal((await call(copiedPath, 'HEAD')).status, 200);
+await setFile(storedId, { ExpiresAt: Date.now() - HOUR });
+assert.equal((await call(copiedPath)).status, 404);
+
+// An actual file whose name contains percent escapes always takes precedence.
+const literalId = 'musk/iPhone/' + escapedName;
+await setFile(literalId, {});
+objects.set(literalId, 'literal');
+assert.equal(await (await call(copiedPath)).text(), 'literal');
+
 // Scheduled cleanup removes files past the grace period
 await setFile('old.png', { ExpiresAt: Date.now() - HOUR });
 const tasks = [];

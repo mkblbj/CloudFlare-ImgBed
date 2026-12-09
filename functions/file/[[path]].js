@@ -77,10 +77,42 @@ export async function onRequest(context) {  // Contents of context object
     // 从数据库中获取图片记录
     const db = getDatabase(env);
     const imgRecord = await db.getWithMetadata(fileId);
+    if (isMissingRecord(imgRecord)) {
+        const originalKey = keyFromEncodedCopy(fileId);
+        if (originalKey !== null) {
+            const original = await db.getWithMetadata(originalKey);
+            if (!isMissingRecord(original) && original.metadata?.Channel === 'CloudflareR2') {
+                const response = await readFileRecord(context, db, originalKey, original);
+                // A literal key may be uploaded later at this exact URL.
+                const uncached = new Response(response.body, response);
+                uncached.headers.set('Cache-Control', FILE_CACHE_CONTROL.NO_STORE);
+                return uncached;
+            }
+        }
+    }
     if (!imgRecord) {
         return new Response('Error: Image Not Found', { status: 404 });
     }
+    return readFileRecord(context, db, fileId, imgRecord);
+}
 
+// Accept exactly one extra encoding of the gallery's segment-encoded path.
+function keyFromEncodedCopy(key) {
+    if (!key.includes('%')) return null;
+    try {
+        const decoded = decodeURIComponent(key);
+        const segments = decoded.split('/');
+        if (segments.some(segment => !segment || segment === '.' || segment === '..')) return null;
+        const encoded = segments.map(encodeURIComponent).join('/');
+        const normalized = key.replace(/%[0-9a-f]{2}/gi, escape => escape.toUpperCase());
+        return encoded === normalized && decoded !== key ? decoded : null;
+    } catch {
+        return null;
+    }
+}
+
+async function readFileRecord(context, db, fileId, imgRecord) {
+    const { env, request, url } = context;
     // 如果metadata不存在，只可能是之前未设置KV，且存储在Telegraph上的图片
     if (!imgRecord.metadata) {
         imgRecord.metadata = {};
