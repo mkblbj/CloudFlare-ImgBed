@@ -1716,7 +1716,7 @@ function extractDirectory(filePath) {
  *   ]
  * }
  */
-function buildTree(directories) {
+export function buildTree(directories) {
     // 创建根节点
     const root = {
         name: "/",

@@ -55,6 +55,53 @@ assert.equal(asset.headers.get('Cache-Control'), 'public, max-age=3600');
 assert.equal(await asset.text(), 'body { color: red; }');
 delete env.ASSETS;
 
+// Staff gallery uses the upload session and keeps catalogue data out of public caches.
+env.AUTH_CODE = 'test-only-staff-code';
+env.BASIC_PASS = 'test-only-admin-password';
+env.disable_telemetry = 'true';
+const galleryPath = '/api/staff/gallery';
+assert.equal((await call(galleryPath)).status, 401);
+const { createSession } = await import('../../functions/utils/auth/sessionManager.js');
+const { rebuildIndex } = await import('../../functions/utils/indexManager.js');
+const staff = await createSession(env, 'user');
+const staffHeaders = { Cookie: staff.cookie.split(';')[0] };
+const photoKey = '商品/BZ-1/front #1.jpg';
+const samples = [
+    [photoKey, { FileType: 'application/octet-stream', FileName: 'front #1.jpg', UploadIP: 'private' }],
+    ['商品/BZ-1/old.jpg', { FileType: 'image/jpeg', Directory: '商品/BZ-1' }],
+    ['商品/BZ-1/parts/nested.jpg', { FileType: 'image/jpeg' }],
+    ['商品/BZ-1/blocked.jpg', { FileType: 'image/jpeg', ListType: 'Block' }],
+    ['商品/BZ-1/expired.jpg', { FileType: 'image/jpeg', ExpiresAt: Date.now() - HOUR }],
+    ['商品/BZ-1/readme.txt', { FileType: 'text/plain' }],
+    ['商品/BZ-10/other.png', { FileType: 'image/png' }],
+];
+for (const [id, metadata] of samples) {
+    await setFile(id, { TimeStamp: Date.now(), Directory: id.slice(0, id.lastIndexOf('/') + 1), ...metadata });
+}
+const jobs = [];
+const rebuilt = await rebuildIndex({ env, waitUntil: task => jobs.push(task) });
+await Promise.all(jobs);
+assert.equal(rebuilt.success, true);
+const galleryResponse = await call(galleryPath + '?dir=' + encodeURIComponent('商品/BZ-1/'), 'GET', staffHeaders);
+assert.match(galleryResponse.headers.get('Cache-Control'), /no-store/);
+const gallery = await galleryResponse.json();
+assert.deepEqual(gallery.images, [
+    { name: 'front #1.jpg', url: '/file/' + photoKey.split('/').map(encodeURIComponent).join('/') },
+    { name: 'old.jpg', url: '/file/' + encodeURIComponent('商品') + '/BZ-1/old.jpg' },
+]);
+const galleryTree = await (await call(galleryPath + '?tree=1', 'GET', staffHeaders)).json();
+assert.deepEqual(galleryTree.children[0].children.map(node => node.path), ['商品/BZ-1/', '商品/BZ-10/']);
+assert.equal((await call(galleryPath, 'POST', staffHeaders)).status, 405);
+assert.equal((await call('/api/manage/sysConfig/page', 'GET', staffHeaders)).status, 401);
+assert.equal((await call('/api/manage/delete/permission-check.png', 'DELETE', staffHeaders)).status, 401);
+delete env.AUTH_CODE;
+assert.equal((await call(galleryPath, 'GET', staffHeaders)).status, 401);
+const adminGallerySession = await createSession(env, 'admin');
+const adminGalleryHeaders = { Cookie: adminGallerySession.cookie.split(';')[0] };
+assert.equal((await call(galleryPath, 'GET', adminGalleryHeaders)).status, 200);
+delete env.BASIC_PASS;
+assert.equal((await call(galleryPath, 'GET', adminGalleryHeaders)).status, 403);
+
 // Permanent file: cached publicly, then given an expiry, then due
 await setFile('photo.png', {});
 assert.equal((await call('/file/photo.png')).headers.get('Cache-Control'), 'public, max-age=2592000');
